@@ -1,0 +1,184 @@
+name: release
+# Two channels, each a GitHub Release with one tarball per platform (tools/package.sh) and its sha256.
+#   beta:   every commit on main that passes `check`. One rolling pre-release tagged `beta`, rebuilt
+#           at the new commit each time, so its download links never change:
+#           https://github.com/<owner>/rita/releases/download/beta/rita-beta-<target>.tar.gz
+#   stable: vX.Y.Z, the version in Cargo.toml. Published by the same main run that publishes the beta
+#           whenever that version has no release yet, so merging a version bump releases it; a
+#           pushed tag vX.Y.Z (which must match Cargo.toml) does the same by hand.
+#           https://github.com/<owner>/rita/releases/latest/download/rita-<target>.tar.gz
+on:
+  workflow_run:
+    workflows: [check]
+    types: [completed]
+    branches: [main]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer main supersedes a beta still building; stable tags never cancel each other.
+  group: release-${{ github.event_name == 'push' && github.ref || 'beta' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+  plan:
+    # Beta only from a successful check of a push to main (not of a pull request).
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.p.outputs.sha }}
+      beta: ${{ steps.p.outputs.beta }}
+      stable_tag: ${{ steps.p.outputs.stable_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: p
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag="${GITHUB_REF_NAME}"
+            if [ "$tag" != "v$version" ]; then
+              echo "::error::tag $tag does not match Cargo.toml version $version: tag v$version, or bump the version first"
+              exit 1
+            fi
+            beta=false; stable="$tag"
+          else
+            # Every main run refreshes the beta; a version with no release yet is also published.
+            beta=true; stable=""
+            if ! git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+              stable="v$version"
+            fi
+          fi
+          echo "beta=$beta" >> "$GITHUB_OUTPUT"; echo "stable_tag=$stable" >> "$GITHUB_OUTPUT"
+          echo "plan: beta=$beta stable=${stable:-none} (Cargo.toml $version)"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds on the oldest supported runner so the binary needs only an older glibc.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          # macOS is cross-built on Linux with zig (no macOS runner, no Apple SDK); tools/check_binary.py
+          # stands in for running it.
+          - { target: aarch64-apple-darwin, os: ubuntu-latest, cross: zig }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+      - name: Zig and cargo-zigbuild (cross builds)
+        if: matrix.cross == 'zig'
+        env:
+          ZIG: "0.17.1"
+          ZIGBUILD: "0.25.0"
+        run: |
+          curl -fsSL "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-$ZIG" >> "$GITHUB_PATH"
+          rustup target add ${{ matrix.target }}
+          cargo install --locked "cargo-zigbuild@$ZIGBUILD"
+      - name: Build
+        run: |
+          if [ "${{ matrix.cross }}" = zig ]; then
+            MACOSX_DEPLOYMENT_TARGET=11.0 cargo zigbuild --release --locked -p rita-cli --target ${{ matrix.target }}
+            echo "BIN=target/${{ matrix.target }}/release/rita" >> "$GITHUB_ENV"
+          else
+            cargo build --release --locked -p rita-cli
+            echo "BIN=target/release/rita" >> "$GITHUB_ENV"
+          fi
+      - name: Smoke test
+        run: |
+          if [ "${{ matrix.cross }}" = zig ]; then python3 tools/check_binary.py "$BIN"; else "$BIN" --version; fi
+      - name: Package
+        run: |
+          # One tarball per channel being published: install.sh expects rita-beta-<target> on the
+          # beta and rita-<target> on a stable release, with the directory inside named the same.
+          labels=()
+          [ "${{ needs.plan.outputs.beta }}" = true ] && labels+=("-beta")
+          [ -n "${{ needs.plan.outputs.stable_tag }}" ] && labels+=("")
+          for label in "${labels[@]}"; do
+            name="rita${label}-${{ matrix.target }}"
+            tools/package.sh "$BIN" "$name" dist
+            # The unpacked package must find its own profiles, with nothing from the checkout
+            # (a cross-built binary cannot run here; its layout is the same as the native ones).
+            mkdir -p unpack && tar -xzf "dist/$name.tar.gz" -C unpack
+            if [ -z "${{ matrix.cross }}" ]; then
+              RITA_HOME="$RUNNER_TEMP/home" "unpack/$name/bin/rita" profile show default > /dev/null
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  sdk:
+    # The Python SDK as a wheel (standard library only, so one wheel for every platform).
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip wheel --no-deps -w dist sdk/python
+      - name: Smoke test
+        run: |
+          python -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q dist/rita_sdk-*.whl
+          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/v/bin/python" -c "import rita_sdk, rita_channel, rita_mask; print('rita-sdk ok')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-python
+          path: dist/*.whl
+
+  publish:
+    needs: [plan, build, sdk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish beta
+        if: needs.plan.outputs.beta == 'true'
+        run: |
+          short="${SHA:0:7}"
+          # The rolling beta: replace the release and move its tag to this commit.
+          gh release delete beta --cleanup-tag --yes 2>/dev/null || true
+          gh release create beta dist/rita-beta-* dist/*.whl --prerelease --latest=false --target "$SHA" \
+            --title "beta (main @ $short)" \
+            --notes "Built from main at $SHA, after \`check\` passed. Replaced on every commit to main; for a fixed version use a stable release."
+      - name: Publish stable
+        if: needs.plan.outputs.stable_tag != ''
+        env:
+          TAG: ${{ needs.plan.outputs.stable_tag }}
+        run: |
+          # The tag exists when pushed by hand; otherwise it is made here, at the commit checked.
+          files=$(ls dist/rita-*.tar.gz dist/rita-*.tar.gz.sha256 | grep -v '/rita-beta-')
+          gh release create "$TAG" $files dist/*.whl --target "$SHA" --title "rita ${TAG#v}" --generate-notes --latest

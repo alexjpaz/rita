@@ -6,6 +6,40 @@ rita is a control plane for AI coding agents: it sits above tools such as Claude
 
 The name is RITA, "Route, Inspect, Trust, Audit", said "rita", after the Sanskrit *ṛta*: the order that keeps things running true. It also reads "RITA Is Tethering Agents". The command is `rita`. More in [naming](docs/guide/naming.md).
 
+## Quick start
+
+Install the latest build (Linux x86_64 or arm64, macOS on Apple silicon; needs `curl`, `tar`, `python3`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/alexjpaz/rita/main/install.sh | CHANNEL=beta bash
+rita --version
+```
+
+Put Claude Code behind it:
+
+```sh
+export RITA_PROFILE=default    # minimal, plus secret masking, no credential-file reads, git guards
+rita setup                     # once: how asks are answered here (`chat` = Claude Code's own prompt)
+claude --plugin-dir "$(rita paths root)/plugins/claude-code"
+```
+
+Every prompt and tool call now goes through rita. See what it did with `rita inspect` and
+`rita status`. To stop, start `claude` without `--plugin-dir`.
+
+Writing a plugin? Plugins that rita runs get the Python SDK automatically. For your editor, type
+checker or a plugin's own tests outside `rita test`:
+
+```sh
+pip install "rita-sdk @ https://github.com/alexjpaz/rita/releases/download/beta/rita_sdk-0.2.0-py3-none-any.whl"
+# or, no install: export PYTHONPATH="$(rita paths sdk-python)"
+```
+
+Update with `rita update` (the latest of the channel you installed, from the repository you installed
+from; `--channel stable`, `--version v0.3.0`, `--repo owner/name` or `--dry-run` to choose or preview).
+A fork's own releases install with `REPO=owner/name` before `bash`; `rita update` then stays on them.
+`rita --version` names the commit, since every beta of one version shares its number. Drop
+`CHANNEL=beta` once there is a tagged release.
+
 ## Ways in
 
 All of these reach the same core, so the same rules apply whichever you use.
@@ -15,7 +49,28 @@ All of these reach the same core, so the same rules apply whichever you use.
 - **The console.** A web page for activity and approvals, served only on `127.0.0.1` or (planned) a tailnet address, which is an address on your private Tailscale network. Any other address is refused at startup. Today it is a skeleton.
 - **Headless agents.** Agents with no terminal attached, such as an on-call watch (planned). Any other agent can already call `rita hook` or `rita gate`. See [agents](docs/guide/agents.md).
 
-## Quick start
+## Install details
+
+It unpacks to `~/.local/opt/rita`, links `~/.local/bin/rita` (and says so if that is not on your
+`PATH`), and checks the download's sha256. Run it again to update; `VERSION=v0.3.0` pins a release.
+
+| Channel | What |
+| --- | --- |
+| stable | `vX.Y.Z`, published automatically when a new version in `Cargo.toml` reaches `main` and passes CI |
+| beta | every commit on `main` that passes CI, replaced on each commit |
+
+Each release also carries the Python SDK as a wheel (`rita_sdk-<version>-py3-none-any.whl`).
+Your own profiles and plugins live outside the install: `~/.config/rita/{profiles,plugins}`, or any
+directories on `RITA_PROFILE_PATH` and `RITA_PLUGIN_PATH`; a profile there can `extends = "default"`.
+`rita paths` shows where everything is. In another repository's CI:
+
+```yaml
+- uses: alexjpaz/rita/.github/actions/setup-rita@main
+  with:
+    channel: beta   # or stable, or version: v0.3.0
+```
+
+## Build from source
 
 ```sh
 make setup                  # check the toolchain; no credentials, no cluster
@@ -26,11 +81,11 @@ rita test foo               # run that plugin's tests
 make check                  # everything CI runs
 ```
 
-Details: [getting started](docs/guide/getting-started.md).
+What a machine needs: [CONTRIBUTING.md](CONTRIBUTING.md). Details: [getting started](docs/guide/getting-started.md).
 
 ## What needs your approval
 
-rita's rules can only deny. When a rule names a *grant* (a scoped, time-boxed exception), the agent is paused and you are asked instead. Approving a grant, or loosening anything that stands, needs a real terminal and an operator token that core rules keep the agent from reading, so an agent cannot approve its own request. Grants last one session or at most 8 hours, then expire. See [approvals](docs/guide/approvals.md).
+rita's rules can only deny. When a rule names a *grant* (a scoped, time-boxed exception), the agent is paused and you are asked instead. Approving a grant, or loosening anything that stands, needs a real terminal and an operator token that core rules keep the agent from reading (under the `secure` profile: core rules are opt-in until v1.0.0), so an agent cannot approve its own request. Grants last one session or at most 8 hours, then expire. See [approvals](docs/guide/approvals.md).
 
 ![Blocked, pending, approved, expired](docs/diagrams/grant-flow.svg)
 
