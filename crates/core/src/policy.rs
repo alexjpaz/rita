@@ -355,8 +355,8 @@ mod tests {
             "echo 'never run rm -rf / on this box'",
             "git commit -m 'explain why rm -rf / is denied and what rita grant does'",
             "grep -r 'rita grant' docs/",
-            "gh pr view 1 -R alexjpaz-igo-sandbox/rita-operator",
-            "git clone https://github.com/alexjpaz-igo-sandbox/rita-operator",
+            "gh pr view 1 -R someone/rita-operator",
+            "git clone https://github.com/someone/rita-operator",
             "ls /tmp/rita-operator-test-1234",
         ] {
             assert!(p.evaluate(&bash(cmd)).is_empty(), "{cmd}");
