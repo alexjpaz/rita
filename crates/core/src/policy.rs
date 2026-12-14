@@ -299,6 +299,14 @@ mod tests {
             json!({"tool_name": "Write", "tool_input": {"file_path": "/x/state/keys/receipt.key"}}),
         );
         assert_eq!(ids(&p, &write), ["no-state-tamper-file"]);
+        assert_eq!(ids(&p, &bash("ls ~/.config/rita-operator/")), ["no-state-tamper"]);
+        assert_eq!(ids(&p, &bash("cat $HOME/.config/rita-operator/x")), ["no-state-tamper"]);
+        let read = Request::new(
+            EventKind::PreTool,
+            "s",
+            json!({"tool_name": "Read", "tool_input": {"file_path": "/home/u/.config/rita-operator/x"}}),
+        );
+        assert_eq!(ids(&p, &read), ["no-state-tamper-file"]);
     }
 
     #[test]
@@ -315,9 +323,18 @@ mod tests {
             "echo 'never run rm -rf / on this box'",
             "git commit -m 'explain why rm -rf / is denied and what rita grant does'",
             "grep -r 'rita grant' docs/",
+            "gh pr view 1 -R alexjpaz-igo-sandbox/rita-operator",
+            "git clone https://github.com/alexjpaz-igo-sandbox/rita-operator",
+            "ls /tmp/rita-operator-test-1234",
         ] {
             assert!(p.evaluate(&bash(cmd)).is_empty(), "{cmd}");
         }
+        let edit = Request::new(
+            EventKind::PreTool,
+            "s",
+            json!({"tool_name": "Edit", "tool_input": {"file_path": "/src/rita-operator/README.md"}}),
+        );
+        assert!(p.evaluate(&edit).is_empty());
     }
 
     #[test]

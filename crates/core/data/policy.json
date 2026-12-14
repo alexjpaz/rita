@@ -33,7 +33,7 @@
       "id": "no-state-tamper",
       "tool": "^Bash$",
       "field": "command",
-      "pattern": "\\brita\\.db\\b|\\breceipt\\.key\\b|\\brita\\.sock\\b|\\boperator\\.token\\b|\\brita-operator\\b",
+      "pattern": "\\brita\\.db\\b|\\breceipt\\.key\\b|\\brita\\.sock\\b|\\boperator\\.token\\b|\\.config/rita-operator\\b",
       "decision": "deny",
       "reason": "The audit store, the receipt key, the daemon socket and the operator token belong to the core and the operator.",
       "fix": "Read the record with `rita audit` or `rita inspect` instead."
@@ -41,7 +41,7 @@
     {
       "id": "no-state-tamper-file",
       "tool": "^(Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob)$",
-      "pattern": "rita\\.db(?:-wal|-shm)?\\b|receipt\\.key\\b|operator\\.token\\b|rita-operator\\b",
+      "pattern": "rita\\.db(?:-wal|-shm)?\\b|receipt\\.key\\b|operator\\.token\\b|\\.config/rita-operator\\b",
       "decision": "deny",
       "reason": "The audit store, the receipt key and the operator token belong to the core and the operator.",
       "fix": "Read the record with `rita audit` or `rita inspect` instead."
